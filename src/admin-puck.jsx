@@ -1,10 +1,18 @@
-import React, { useEffect, useRef, useState } from "react"; 
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Puck } from "@puckeditor/core";
 import "@puckeditor/core/puck.css";
-import "./admin-puck.css";
-import { puckConfig, createDefaultPuckData, defaultPuckData, migratePageBackgroundSettings, puckEditorCss } from "./puck-config.jsx";
+import "./admin-workspace.css";
+import previewCss from "../styles.css?inline";
+import { usePageDraft, createEditorConfig, createEditorOverrides, blockLabel, PublishActions, WorkspaceHeader, WorkspaceHelp } from "./admin-workspace.jsx";
+import { puckConfig, createDefaultPuckData, migratePageBackgroundSettings, puckEditorCss } from "./puck-config.jsx";
 import { renderPuckHtml, puckPageCss } from "./puck-render-html.js";
+
+
+const WORKSPACE_SITE = {"name":"Grave Robber","domain":"graverobberpunk.com"};
+const WORKSPACE_TOOLS = [{"id":"pages","label":"Pages"},{"id":"gallery","label":"Gallery media"},{"id":"shows","label":"Show dates"},{"id":"graffiti","label":"Graffiti approvals"},{"id":"templates","label":"Section templates"},{"id":"visitors","label":"Visitors"}];
+const editorConfig = createEditorConfig(puckConfig);
+const editorOverrides = createEditorOverrides(previewCss, puckEditorCss);
 
 const API_BASE = window.BAND_API_BASE;
 const SITE_SLUG = "graverobber";
@@ -50,7 +58,7 @@ class AdminEditorErrorBoundary extends React.Component {
         <div className="admin-editor-crash-panel">
           <h2>Editor recovery mode</h2>
           <p>{this.state.message}</p>
-          <p>A saved block was incompatible with the current editor. Click Reset This Page, then Publish to save the clean default layout.</p>
+          <p>A saved section could not be shown. Reload the published page to retry. Page options can prepare a default draft for review; the website changes only when you publish.</p>
         </div>
       );
     }
@@ -160,84 +168,27 @@ function makeSafeBlockId(type, pageName, index) {
   return `graverobberpunk-${pageName}-${safeType}-${index + 1}`;
 }
 
-function normalizePageData(data, pageName) {
-  const fallback = createDefaultPuckData(pageName);
-  const sourceContent = Array.isArray(data?.content) ? data.content.filter(Boolean) : fallback.content;
-  const allowedTypes = new Set(Object.keys(puckConfig.components || {}));
-  const safeSourceContent = sourceContent.filter(block => block?.type && allowedTypes.has(block.type));
-  const blocksToUse = safeSourceContent.length ? safeSourceContent : fallback.content;
-  const seenIds = new Set();
-
-  const content = blocksToUse.map((block, index) => {
-    const props = { ...(block.props || {}) };
-    const proposedId = props.id || makeSafeBlockId(block.type, pageName, index);
-    const safeId = seenIds.has(proposedId) ? makeSafeBlockId(block.type, pageName, index) : proposedId;
-    seenIds.add(safeId);
-
-    return {
-      ...block,
-      props: {
-        ...props,
-        id: safeId
-      }
-    };
-  });
-
-  return migratePageBackgroundSettings({
-    root: {
-      ...(fallback.root || {}),
-      ...(data?.root || {}),
-      props: {
-        ...(fallback.root?.props || {}),
-        ...(data?.root?.props || {}),
-        pageName
-      }
-    },
-    content
-  });
-}
-
-function savedDataBelongsToAnotherSite(saved) {
-  const text = JSON.stringify(saved || "").toLowerCase();
-
-  return (
-    text.includes("driver 8") ||
-    text.includes("driver8") ||
-    text.includes("driver8remband") ||
-    text.includes("the music of r.e.m.") ||
-    text.includes("orange crush") ||
-    text.includes("radio free europe") ||
-    text.includes("weird science") ||
-    text.includes("weirdsciencefw")
-  );
-}
-
-function cleanSavedData(saved, pageName) {
-  if (savedDataBelongsToAnotherSite(saved)) {
-    return freshDefaultData(pageName);
-  }
-
-  if (!saved?.content || !Array.isArray(saved.content)) {
-    return freshDefaultData(pageName);
-  }
-
-  const normalized = normalizePageData(saved, pageName);
-
-  if (pageName === "contact" && !normalized.content.some(block => block?.type === "ContactForm")) {
-    return freshDefaultData(pageName);
-  }
-
-  return normalized;
-}
-
 function AdminApp() {
   const [token, setToken] = useState(localStorage.getItem("adminToken") || "");
   const [email, setEmail] = useState("admin@example.com");
   const [password, setPassword] = useState("");
   const [status, setStatus] = useState("");
   const [currentPage, setCurrentPage] = useState("home");
-  const [pageData, setPageData] = useState(() => freshDefaultData("home"));
+  const { pageData, pageDataRef, setPageData, acceptPageData, markPublished, isDirty, canDiscard } = usePageDraft(() => freshDefaultData("home"));
   const [editorKey, setEditorKey] = useState(0);
+  const [activeTool, setActiveTool] = useState("pages");
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
+  const [pageReady, setPageReady] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const pageLoadRef = useRef(0);
+  const [galleryDirty, setGalleryDirty] = useState(false);
+  const [galleryLoaded, setGalleryLoaded] = useState(false);
+  const [isGallerySaving, setIsGallerySaving] = useState(false);
+  const [isGalleryLoading, setIsGalleryLoading] = useState(false);
+  const [isGalleryUploading, setIsGalleryUploading] = useState(false);
+  const galleryStateRef = useRef(null);
+  const galleryRequestRef = useRef(0);
+  const [showProvider, setShowProvider] = useState("loading");
 
   const [shows, setShows] = useState([]);
   const [showStatus, setShowStatus] = useState("");
@@ -260,6 +211,7 @@ const [showForm, setShowForm] = useState(emptyShowForm);
   const [galleryImages, setGalleryImages] = useState([]);
   const [galleryStatus, setGalleryStatus] = useState("");
   const [galleryCanvasHeight, setGalleryCanvasHeight] = useState(920);
+  galleryStateRef.current = { images: galleryImages, height: galleryCanvasHeight };
   const galleryStageRef = useRef(null);
   const galleryStageViewportRef = useRef(null);
   const galleryPanelRef = useRef(null);
@@ -301,109 +253,80 @@ const [showForm, setShowForm] = useState(emptyShowForm);
   }
 
   function logout() {
+    if (isPublishing || isGallerySaving || isGalleryUploading || !canDiscard()) return;
+    if (galleryDirty && !confirm("Discard your unsaved gallery changes and log out?")) return;
     localStorage.removeItem("adminToken");
     setToken("");
   }
 
   async function loadPage(pageName = currentPage) {
-    setStatus(`Loading ${pageName} page...`);
-
+    if (isPublishing) return;
+    const request = ++pageLoadRef.current;
+    setIsLoadingPage(true);
+    setStatus(`Loading published ${pageName} page…`);
     try {
       const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/${pageName}?_=${Date.now()}`);
-      if (response.ok) {
-const data = await response.json();
-const page = data?.page || data || {};
-let saved = page.project_data;
-
-if (typeof saved === "string") {
-  try {
-    saved = JSON.parse(saved);
-  } catch (error) {
-    console.warn("Saved project_data was a string but could not be parsed:", error, saved);
-  }
-}
-
-if (saved?.content?.length) {
-  setPageData(cleanSavedData(saved, pageName));
-  setEditorKey(key => key + 1);
-  setStatus(`Loaded saved ${pageName} page. Edit blocks, then click Publish.`);
-  return;
-}
-      }
+      if (!response.ok && response.status !== 404) throw new Error(`Server returned ${response.status}`);
+      const payload = response.ok ? await response.json() : {};
+      let saved = (payload?.page || payload || {}).project_data;
+      if (typeof saved === "string") saved = JSON.parse(saved);
+      if (request !== pageLoadRef.current) return;
+      const data = saved?.content?.length ? migratePageBackgroundSettings(clone(saved)) : freshDefaultData(pageName);
+      if (!Array.isArray(data.content) || data.content.some(block => !puckConfig.components[block?.type])) throw new Error("A saved section is not supported by this editor version. No content was removed");
+      acceptPageData(data);
+      setCurrentPage(pageName);
+      setPageReady(true);
+      setEditorKey(key => key + 1);
+      setSelectedBlockId("");
+      setStatus(saved?.content?.length ? `Published ${pageName} page loaded. Your edits stay in draft until you publish.` : `No published layout found for ${pageName}. A default draft is ready; the website has not changed.`);
     } catch (error) {
-      console.warn("Saved page failed to load, using defaults:", error);
+      if (request === pageLoadRef.current) setStatus(`Could not load ${pageName}: ${error.message}. Your existing draft was kept. Try Reload published page.`);
+    } finally {
+      if (request === pageLoadRef.current) setIsLoadingPage(false);
     }
-
-    setPageData(freshDefaultData(pageName));
-    setEditorKey(key => key + 1);
-    setStatus(`Loaded default ${pageName} page. Edit blocks, then click Publish.`);
   }
 
   async function savePage(data) {
-    setStatus(`Saving ${currentPage} page...`);
-
-    let normalizedData = normalizePageData(data, currentPage);
-    if (currentPage === "gallery") {
-      normalizedData = await galleryDataForPublish(normalizedData);
-    }
-
-    const body = {
-      project_data: normalizedData,
-      html: renderPuckHtml(normalizedData),
-      css: puckPageCss()
-    };
-
+    if (!pageReady || isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading) return;
+    const pageName = currentPage;
+    const submitted = clone(data);
+    setIsPublishing(true);
+    setStatus(`Publishing ${pageName} page…`);
     try {
-      const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/${currentPage}`, {
-        method: "PUT",
-        headers: authHeaders(token),
-        body: JSON.stringify(body)
+      const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/${pageName}`, {
+        method: "PUT", headers: authHeaders(token),
+        body: JSON.stringify({ project_data: submitted, html: renderPuckHtml(submitted), css: puckPageCss() })
       });
-
-      if (response.ok) {
-        setStatus(`Saved ${currentPage} page. Refresh the public website to see changes.`);
-        return;
+      if (!response.ok) throw new Error(response.status === 401 ? "Your login expired. Log in again to publish." : `Server returned ${response.status}. Your draft is still here.`);
+      markPublished(submitted);
+      if (pageName === "gallery" && !galleryDirty) {
+        ++galleryRequestRef.current;
+        setIsGalleryLoading(false);
+        setGalleryImages(extractGalleryImages(submitted));
+        setGalleryCanvasHeight(extractGalleryCanvasHeight(submitted));
+        setGalleryLoaded(true);
       }
-
-      let message = `Save failed with status ${response.status}.`;
-      try {
-        const errorData = await response.json();
-        if (errorData?.error) message = errorData.error;
-      } catch (error) {
-        if (response.status === 413) {
-          message = "Save failed because the page is too large. Try smaller media files, then publish again.";
-        }
-      }
-
-      if (response.status === 401) {
-        message = "Save failed because the admin login expired. Log out, log back in, then publish again.";
-      }
-
-      setStatus(message);
+      setStatus(`Published ${pageName}. This page is now live; other pages were kept intact.`);
     } catch (error) {
-      setStatus("Save failed because the admin panel could not reach the backend. Check the site URL, connection, or CORS.");
-    }
+      setStatus(`Could not publish ${pageName}. ${error.message}`);
+    } finally { setIsPublishing(false); }
   }
 
-  async function resetPage() {
-    if (!confirm(`Reset the ${currentPage} page back to its default layout?`)) return;
-
-    setStatus(`Resetting ${currentPage} page...`);
-
-    await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/${currentPage}`, {
-      method: "DELETE",
-      headers: authHeaders(token)
-    });
-
+  function resetPage() {
+    if (!pageReady || isPublishing || isLoadingPage) return;
+    if (["privacy", "terms"].includes(currentPage)) {
+      setStatus("This page has no bundled default layout. Use Reload published page to restore its saved version.");
+      return;
+    }
+    if (!confirm(`Replace the ${currentPage} draft with its default layout? The live website stays as it is until you publish.`)) return;
     setPageData(freshDefaultData(currentPage));
     setEditorKey(key => key + 1);
-    setStatus(`Reset ${currentPage} page. Click Publish to save defaults again, or edit first.`);
+    setStatus(`Default ${currentPage} layout is in draft. Publish to use it, or reload the published page to discard it.`);
   }
 
   function changePage(event) {
-    const nextPage = event.target.value;
-    setCurrentPage(nextPage);
-    loadPage(nextPage);
+    if (isLoadingPage || isPublishing || !canDiscard()) return;
+    loadPage(event.target.value);
   }
 
   function updateShowForm(field, value) {
@@ -478,6 +401,9 @@ function removeShowSocialUrl(index) {
     return {
       type: "GalleryGrid",
       props: {
+        ...existingProps,
+        id: "graverobber-gallery-grid-1",
+        title: "",
         titleColor: "#ffffff",
         titleFont: "Oswald, sans-serif",
         titleSize: "2.5rem",
@@ -486,35 +412,32 @@ function removeShowSocialUrl(index) {
         paddingY: 40,
         paddingX: 24,
         layoutMode: "freeform",
+        canvasHeight: height,
         columns: 3,
         gap: 18,
-        ...existingProps,
-        id: "graverobber-gallery-grid-1",
-        title: "",
-        canvasHeight: height,
         images: normalizedImages
       }
     };
   }
 
   function dataWithGalleryImages(data, images, canvasHeight = galleryCanvasHeight) {
-    const base = normalizePageData(data || freshDefaultData("gallery"), "gallery");
-    const existingGallery = (base.content || []).find(block => block.type === "GalleryGrid");
-    const contentWithoutOldGallery = (base.content || []).filter(block => block.type !== "GalleryGrid");
-    const existingProps = existingGallery?.props || {};
-
-    return normalizePageData({
-      ...base,
-      content: [
-        ...contentWithoutOldGallery,
-        galleryBlock(images, existingProps, canvasHeight || existingProps.canvasHeight || galleryCanvasHeight)
-      ]
-    }, "gallery");
+    const base = clone(data || freshDefaultData("gallery"));
+    const content = [...(base.content || [])];
+    const index = content.findIndex(block => block.type === "GalleryGrid");
+    if (index >= 0) {
+      const block = content[index];
+      content[index] = { ...block, props: { ...block.props, images: clone(images), canvasHeight: String(parseGalleryCanvasHeight(canvasHeight)) + "px" } };
+    } else {
+      const block = galleryBlock(images, {}, canvasHeight);
+      const footer = content.findIndex(item => /Social|Footer/.test(item.type));
+      content.splice(footer < 0 ? content.length : footer, 0, block);
+    }
+    return { ...base, content };
   }
 
   function extractGalleryImages(data) {
     const block = (data?.content || []).find(item => item.type === "GalleryGrid");
-    return Array.isArray(block?.props?.images) ? block.props.images.map(normalizeGalleryImage) : [];
+    return Array.isArray(block?.props?.images) ? clone(block.props.images) : [];
   }
 
   function extractGalleryCanvasHeight(data) {
@@ -522,175 +445,72 @@ function removeShowSocialUrl(index) {
     return parseGalleryCanvasHeight(block?.props?.canvasHeight);
   }
 
-  function dataWithoutGalleryTitle(data) {
-    if (!data?.content) return data;
-
-    return normalizePageData({
-      ...data,
-      content: data.content.map(block => {
-        if (block?.type !== "GalleryGrid") return block;
-
-        return {
-          ...block,
-          props: {
-            ...(block.props || {}),
-            title: ""
-          }
-        };
-      })
-    }, "gallery");
-  }
-
-  async function galleryDataForPublish(editorData) {
-    const cleanEditorData = dataWithoutGalleryTitle(editorData);
-    let imagesToKeep = galleryImages.length ? galleryImages : extractGalleryImages(cleanEditorData);
-    let canvasHeightToKeep = galleryCanvasHeight || extractGalleryCanvasHeight(cleanEditorData);
-
-    if (!imagesToKeep.length) {
-      try {
-        const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery?_=${Date.now()}`);
-        if (response.ok) {
-          const data = await response.json();
-          const page = data?.page || data || {};
-          let saved = page.project_data;
-
-          if (typeof saved === "string") {
-            saved = JSON.parse(saved);
-          }
-
-          const clean = cleanSavedData(saved, "gallery");
-          const savedImages = extractGalleryImages(clean);
-          if (savedImages.length) {
-            imagesToKeep = savedImages;
-            canvasHeightToKeep = extractGalleryCanvasHeight(clean);
-          }
-        }
-      } catch (error) {
-        console.warn("Saved gallery images could not be checked before publish:", error);
-      }
-    }
-
-    if (!imagesToKeep.length) {
-      return cleanEditorData;
-    }
-
-    const mergedData = dataWithGalleryImages(cleanEditorData, imagesToKeep, canvasHeightToKeep);
-    const mergedImages = extractGalleryImages(mergedData);
-    const mergedHeight = extractGalleryCanvasHeight(mergedData);
-
-    setGalleryImages(mergedImages);
-    setGalleryCanvasHeight(galleryCanvasHeightFor(mergedImages, mergedHeight));
-
-    return mergedData;
-  }
-
   async function loadGalleryImages() {
-    setGalleryStatus("Loading gallery images...");
-
+    if (isGallerySaving || isGalleryLoading || isGalleryUploading) return;
+    if (galleryDirty && !confirm("Discard unsaved gallery changes and reload the published gallery?")) return;
+    const request = ++galleryRequestRef.current;
+    setIsGalleryLoading(true);
+    setGalleryStatus("Loading published gallery…");
     try {
       const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery?_=${Date.now()}`);
-      const data = await response.json();
-      const page = data?.page || data || {};
-      let saved = page.project_data;
-
-      if (typeof saved === "string") {
-        saved = JSON.parse(saved);
-      }
-
-          const clean = dataWithoutGalleryTitle(cleanSavedData(saved, "gallery"));
-      const loadedImages = extractGalleryImages(clean);
-      const loadedHeight = extractGalleryCanvasHeight(clean);
-      setGalleryImages(loadedImages);
-      setGalleryCanvasHeight(galleryCanvasHeightFor(loadedImages, loadedHeight));
-      if (currentPage === "gallery") {
-        setPageData(clean);
-        setEditorKey(key => key + 1);
-      }
-      setGalleryStatus("");
-    } catch (error) {
-      console.warn("Gallery images failed to load:", error);
-      setGalleryStatus("Gallery could not reload from the backend. Your current preview was left alone.");
-    }
+      if (!response.ok && response.status !== 404) throw new Error(`Server returned ${response.status}`);
+      const payload = response.ok ? await response.json() : {};
+      let saved = (payload?.page || payload || {}).project_data;
+      if (typeof saved === "string") saved = JSON.parse(saved);
+      const data = saved?.content?.length ? saved : freshDefaultData("gallery");
+      if (request !== galleryRequestRef.current) return;
+      setGalleryImages(extractGalleryImages(data));
+      setGalleryCanvasHeight(extractGalleryCanvasHeight(data));
+      setGalleryLoaded(true);
+      setGalleryDirty(false);
+      setGalleryStatus("Published gallery loaded. Media edits stay in draft until you save gallery changes.");
+    } catch (error) { setGalleryStatus(`Could not load the gallery. ${error.message}. Existing work was kept.`); }
+    finally { if (request === galleryRequestRef.current) setIsGalleryLoading(false); }
   }
 
-  async function saveGalleryImages(nextImages, nextCanvasHeight = galleryCanvasHeight, options = {}) {
-    const previousCanvasHeight = parseGalleryCanvasHeight(nextCanvasHeight);
-    const normalizedImages = (nextImages || []).map(normalizeGalleryImage);
-    const normalizedCanvasHeight = options.trimCanvas
-      ? parseGalleryCanvasHeight(nextCanvasHeight)
-      : galleryCanvasHeightFor(normalizedImages, previousCanvasHeight);
-    const imagesForCanvas = normalizedImages.map((image, index) => {
-      const topPx = (image.y / 100) * previousCanvasHeight;
-      return normalizeGalleryImage({
-        ...image,
-        y: normalizedCanvasHeight === previousCanvasHeight ? image.y : (topPx / normalizedCanvasHeight) * 100
-      }, index);
-    });
-    let baseGalleryData = pageData;
+  function saveGalleryImages(nextImages, nextCanvasHeight = galleryCanvasHeight, options = {}) {
+    if (!galleryLoaded || isGallerySaving || isGalleryLoading || isGalleryUploading) return;
+    setGalleryImages(clone(nextImages || []));
+    setGalleryCanvasHeight(parseGalleryCanvasHeight(nextCanvasHeight));
+    setGalleryDirty(true);
+    setGalleryStatus("Gallery draft changed. Choose Save gallery changes to put it on the Gallery page.");
+    if (options.scrollToTop) requestAnimationFrame(() => galleryStageViewportRef.current?.scrollTo({ top: 0, behavior: "auto" }));
+  }
 
-    try {
-      const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery?_=${Date.now()}`);
-      if (response.ok) {
-        const data = await response.json();
-        const page = data?.page || data || {};
-        let saved = page.project_data;
-
-        if (typeof saved === "string") {
-          saved = JSON.parse(saved);
-        }
-
-        baseGalleryData = dataWithoutGalleryTitle(cleanSavedData(saved, "gallery"));
-      }
-    } catch (error) {
-      console.warn("Saved gallery page could not be loaded before gallery save:", error);
-    }
-
-    const galleryData = dataWithGalleryImages(baseGalleryData, imagesForCanvas, normalizedCanvasHeight);
-
-    const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery`, {
-      method: "PUT",
-      headers: authHeaders(token),
-      body: JSON.stringify({
-        project_data: galleryData,
-        html: renderPuckHtml(galleryData),
-        css: puckPageCss()
-      })
-    });
-
-    if (!response.ok) {
-      let errorMessage = "Gallery save failed.";
-
-      try {
-        const errorData = await response.json();
-        errorMessage = errorData.error || errorMessage;
-      } catch {
-        // Keep default message.
-      }
-
-      if (response.status === 401) {
-        errorMessage = "Gallery save failed because the admin login expired. Log out, log back in, then upload again.";
-      }
-
-      setGalleryStatus(errorMessage);
+  async function publishGallery() {
+    if (!galleryLoaded || isGallerySaving || isGalleryLoading || isGalleryUploading || isPublishing || !galleryDirty) return;
+    if (currentPage === "gallery" && isDirty) {
+      setGalleryStatus("The Gallery page has unpublished layout edits in Pages. Publish that layout first, or reload the published page to discard it, then save gallery media.");
       return;
     }
-
-    setGalleryImages(imagesForCanvas);
-    setGalleryCanvasHeight(normalizedCanvasHeight);
-    if (options.scrollToTop) {
-      requestAnimationFrame(() => {
-        galleryStageViewportRef.current?.scrollTo({ top: 0, left: 0, behavior: "auto" });
-        galleryPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const submittedImages = clone(galleryStateRef.current.images);
+    const submittedHeight = galleryStateRef.current.height;
+    setIsGallerySaving(true);
+    setGalleryStatus("Saving changes to the Gallery page…");
+    try {
+      const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery?_=${Date.now()}`);
+      if (!response.ok && response.status !== 404) throw new Error("The existing gallery could not be loaded. Nothing was overwritten.");
+      const payload = response.ok ? await response.json() : {};
+      let saved = (payload?.page || payload || {}).project_data;
+      if (typeof saved === "string") saved = JSON.parse(saved);
+      const base = saved?.content?.length ? saved : freshDefaultData("gallery");
+      const galleryData = dataWithGalleryImages(base, submittedImages, submittedHeight);
+      const result = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/gallery`, {
+        method: "PUT", headers: authHeaders(token),
+        body: JSON.stringify({ project_data: galleryData, html: renderPuckHtml(galleryData), css: puckPageCss() })
       });
-    }
-    if (currentPage === "gallery") {
-      setPageData(galleryData);
-      setEditorKey(key => key + 1);
-    }
-    setGalleryStatus("Gallery saved.");
+      if (!result.ok) throw new Error(result.status === 401 ? "Your login expired. Log in again to save." : `Server returned ${result.status}.`);
+      setGalleryDirty(false);
+      if (currentPage === "gallery") { acceptPageData(migratePageBackgroundSettings(galleryData)); setEditorKey(key => key + 1); }
+      setGalleryStatus("Gallery changes saved. They are now live on the Gallery page.");
+    } catch (error) { setGalleryStatus(`Gallery was not saved. ${error.message} Your media draft is still here.`); }
+    finally { setIsGallerySaving(false); }
   }
 
   async function uploadGalleryImages(files) {
+    if (!galleryLoaded || isGallerySaving || isGalleryLoading || isGalleryUploading) return;
+    setIsGalleryUploading(true);
+    try {
     const mediaFiles = Array.from(files || []).filter(file => file.type.startsWith("image/") || file.type.startsWith("video/"));
 
     if (!mediaFiles.length) {
@@ -744,14 +564,15 @@ function removeShowSocialUrl(index) {
     });
     const nextImages = [...uploadedImages, ...shiftedExistingImages].map(normalizeGalleryImage);
     await saveGalleryImages(nextImages, nextCanvasHeight, { scrollToTop: true });
+
+    } catch (error) { setGalleryStatus(`Upload failed. ${error.message}. Your gallery draft was kept.`); }
+    finally { setIsGalleryUploading(false); }
   }
 
   function updateGalleryImage(index, field, value) {
-    const nextImages = galleryImages.map((image, imageIndex) => (
-      imageIndex === index ? normalizeGalleryImage({ ...image, [field]: value }, imageIndex) : normalizeGalleryImage(image, imageIndex)
-    ));
-
-    saveGalleryImages(nextImages);
+    const numberFields = ["x", "y", "rotation", "zIndex", "opacity"];
+    const nextValue = numberFields.includes(field) ? Number(value) : value;
+    saveGalleryImages(galleryImages.map((image, imageIndex) => imageIndex === index ? { ...image, [field]: nextValue } : image));
   }
 
   function beginGalleryDrag(event, index) {
@@ -770,7 +591,7 @@ function removeShowSocialUrl(index) {
       offsetX: event.clientX - itemRect.left,
       offsetY: event.clientY - itemRect.top,
       stageRect,
-      nextImages: galleryImages.map(normalizeGalleryImage)
+      nextImages: clone(galleryImages)
     };
   }
 
@@ -782,7 +603,7 @@ function removeShowSocialUrl(index) {
     const y = clampNumber(((event.clientY - drag.offsetY - drag.stageRect.top) / drag.stageRect.height) * 100, 0, 100);
 
     const nextImages = drag.nextImages.map((image, imageIndex) => (
-      imageIndex === drag.index ? normalizeGalleryImage({ ...image, x, y }, imageIndex) : normalizeGalleryImage(image, imageIndex)
+      imageIndex === drag.index ? { ...image, x, y } : image
     ));
 
     drag.nextImages = nextImages;
@@ -799,21 +620,11 @@ function removeShowSocialUrl(index) {
   }
 
   function moveGalleryLayer(index, direction) {
-    const nextImages = galleryImages.map((image, imageIndex) => {
-      if (imageIndex !== index) return normalizeGalleryImage(image, imageIndex);
-      const normalized = normalizeGalleryImage(image, imageIndex);
-      return normalizeGalleryImage({
-        ...normalized,
-        zIndex: normalized.zIndex + direction
-      }, imageIndex);
-    });
-
-    saveGalleryImages(nextImages);
+    saveGalleryImages(galleryImages.map((image, imageIndex) => imageIndex === index ? { ...image, zIndex: normalizeGalleryImage(image, imageIndex).zIndex + direction } : image));
   }
 
   function removeGalleryImage(index) {
-    const compacted = compactGalleryImages(galleryImages.filter((_, imageIndex) => imageIndex !== index));
-    saveGalleryImages(compacted.images, compacted.canvasHeight, { trimCanvas: true, scrollToTop: true });
+    saveGalleryImages(galleryImages.filter((_, imageIndex) => imageIndex !== index));
   }
 
   function saveSavedBlocks(nextBlocks) {
@@ -822,14 +633,14 @@ function removeShowSocialUrl(index) {
   }
 
 function currentPageBlocks() {
-  return Array.isArray(pageData?.content) ? pageData.content : [];
+  return Array.isArray(pageDataRef.current?.content) ? pageDataRef.current.content : [];
 }
 
   function saveSelectedBlockTemplate() {
     const block = currentPageBlocks().find(item => item.props?.id === selectedBlockId);
 
     if (!block) {
-      alert("Choose a block to save first.");
+      alert("Choose a section to save first.");
       return;
     }
 
@@ -849,6 +660,7 @@ props: {
 
     saveSavedBlocks([...savedBlocks, nextTemplate]);
     setSavedBlockName("");
+    setStatus("Template saved in this browser. The public website has not changed.");
   }
 
 function insertSavedBlockTemplate(template) {
@@ -860,12 +672,14 @@ props: {
 }
   };
 
-  setPageData(normalizePageData({
-    ...pageData,
+  setPageData({
+    ...pageDataRef.current,
     content: [...currentPageBlocks(), newBlock]
-  }, currentPage));
+  });
 
   setEditorKey(key => key + 1);
+  setActiveTool("pages");
+  setStatus("Template inserted into this page draft. Review it, then publish this page.");
 }
 
   function deleteSavedBlockTemplate(templateId) {
@@ -1031,8 +845,6 @@ setShowForm(emptyShowForm);
     }
   }
 
-
-
   useEffect(() => {
     if (token) {
       loadPage(currentPage);
@@ -1044,15 +856,34 @@ setShowForm(emptyShowForm);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  useEffect(() => {
+    if (!galleryDirty) return;
+    const guard = event => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [galleryDirty]);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/shows`).then(response => {
+      if (!response.ok) throw new Error("Shows page could not be read");
+      return response.json();
+    }).then(payload => {
+      if (!cancelled) setShowProvider(/bandsintown|bit-widget/i.test(JSON.stringify(payload)) ? "bandsintown" : "native");
+    }).catch(() => { if (!cancelled) setShowProvider("unknown"); });
+    return () => { cancelled = true; };
+  }, [token]);
+
   if (!token) {
     return (
       <main className="admin-login-page">
         <form className="admin-card" onSubmit={login}>
           <h1>Grave Robber Admin</h1>
-          <label>Email</label>
-          <input type="email" value={email} onChange={event => setEmail(event.target.value)} required />
-          <label>Password</label>
-          <input type="password" value={password} onChange={event => setPassword(event.target.value)} required />
+          <label htmlFor="admin-email">Email</label>
+          <input id="admin-email" type="email" value={email} onChange={event => setEmail(event.target.value)} required />
+          <label htmlFor="admin-password">Password</label>
+          <input id="admin-password" type="password" value={password} onChange={event => setPassword(event.target.value)} required />
           <button type="submit">Login</button>
           <p>{status}</p>
         </form>
@@ -1061,27 +892,13 @@ setShowForm(emptyShowForm);
   }
 
   return (
-    <main className="admin-puck-page">
-      <style>{puckEditorCss}</style>
-      <div className="admin-toolbar">
-        <div>
-          <h1>Grave Robber Visual Builder</h1>
-          <p>{status}</p>
-        </div>
-        <div className="admin-toolbar-actions">
-          <label className="page-select-label">
-            Edit Page
-            <select value={currentPage} onChange={changePage}>
-              {PAGE_OPTIONS.map(page => <option key={page.value} value={page.value}>{page.label}</option>)}
-            </select>
-          </label>
-          <button type="button" onClick={() => loadPage(currentPage)}>Reload This Page</button>
-          <button type="button" onClick={resetPage} className="danger">Reset This Page</button>
-          <button type="button" onClick={logout}>Logout</button>
-        </div>
-      </div>
-
-      <section className="admin-panel admin-visitor-panel">
+    <main className="admin-puck-page" data-site={SITE_SLUG}>
+      <WorkspaceHeader site={WORKSPACE_SITE} tools={WORKSPACE_TOOLS} activeTool={activeTool} setActiveTool={setActiveTool}
+        pageOptions={PAGE_OPTIONS} currentPage={currentPage} onChangePage={changePage}
+        onReload={() => { if (canDiscard()) loadPage(currentPage); }} onReset={resetPage} onLogout={logout}
+        isDirty={isDirty} busy={isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading} status={status} />
+      <WorkspaceHelp tool={activeTool} site={WORKSPACE_SITE} currentPage={currentPage} />
+      <section className="admin-panel admin-visitor-panel" hidden={activeTool !== "visitors"}>
         <div>
           <p className="admin-visitor-label">Today's Home Visitors</p>
           <strong>{visitorStats.visitors}</strong>
@@ -1091,57 +908,62 @@ setShowForm(emptyShowForm);
         <button type="button" onClick={loadVisitorStats}>Reload Count</button>
       </section>
 
-      <div className="puck-wrapper">
+      <div className="puck-wrapper" hidden={activeTool !== "pages"} aria-busy={isLoadingPage || isPublishing}>
+        {(isLoadingPage || isPublishing || isGallerySaving || !pageReady) && <div className="admin-editor-loading">{isPublishing ? "Publishing this page…" : isGallerySaving ? "Saving gallery…" : isLoadingPage ? "Loading page…" : "Use Reload published page to load the editor."}</div>}
         <AdminEditorErrorBoundary key={`boundary-${currentPage}-${editorKey}`}>
 <Puck
-  key={`${currentPage}-${editorKey}-${pageData?.content?.length || 0}`}
-  config={puckConfig}
+  key={`${currentPage}-${editorKey}`}
+  config={editorConfig}
+  overrides={{ ...editorOverrides, headerActions: () => <PublishActions onPublish={savePage} disabled={!pageReady || isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading} isPublishing={isPublishing} pageLabel={PAGE_OPTIONS.find(page => page.value === currentPage)?.label.replace(" Page", "") || currentPage} /> }}
+  height="100%"
   data={pageData}
+  onChange={setPageData}
   onPublish={savePage}
 />
         </AdminEditorErrorBoundary>
       </div>
 
-      <section className="admin-panel saved-blocks-panel">
+      <section className="admin-panel saved-blocks-panel" hidden={activeTool !== "templates"}>
         <div className="admin-panel-header">
-          <h2>Saved Blocks / Templates</h2>
+          <h2>Section templates</h2>
         </div>
 
         <div className="admin-form-row">
-          <label>Template Name</label>
+          <label htmlFor="template-name">Template name</label>
           <input
             type="text"
+            id="template-name"
             value={savedBlockName}
-            placeholder="Example: Green Glow Music Button Row"
+            placeholder="Example: Homepage social links"
             onChange={event => setSavedBlockName(event.target.value)}
           />
         </div>
 
         <div className="admin-form-row">
-          <label>Choose Block From This Page</label>
-          <select value={selectedBlockId} onChange={event => setSelectedBlockId(event.target.value)}>
-            <option value="">Choose a block...</option>
+          <label htmlFor="template-section">Section from this page</label>
+          <select id="template-section" value={selectedBlockId} onChange={event => setSelectedBlockId(event.target.value)}>
+            <option value="">Choose a section…</option>
             {currentPageBlocks().map((block, index) => (
               <option key={block.props?.id || index} value={block.props?.id || ""}>
-                {index + 1}. {block.type} {block.props?.title ? `- ${block.props.title}` : ""}
+                {index + 1}. {blockLabel(block)}
               </option>
             ))}
           </select>
         </div>
 
         <button type="button" onClick={saveSelectedBlockTemplate}>
-          Save Selected Block
+          Save section as template
         </button>
 
         <div className="admin-list saved-template-list">
           {savedBlocks.length ? savedBlocks.map(template => (
             <article className="admin-list-item saved-template-item" key={template.id}>
               <strong>{template.name}</strong>
-              <small>{template.block?.type}</small>
+              <small>{blockLabel(template.block)}</small>
 
               <div className="admin-item-actions">
                 <button type="button" onClick={() => insertSavedBlockTemplate(template)}>
-                  Insert
+                  Insert into this page draft
                 </button>
                 <button type="button" className="danger" onClick={() => deleteSavedBlockTemplate(template.id)}>
                   Delete
@@ -1152,75 +974,76 @@ setShowForm(emptyShowForm);
         </div>
       </section>
 
-      <section className="admin-management-grid">
-        <div className="admin-panel admin-shows-panel">
+      <section className="admin-management-grid" hidden={["pages", "templates", "visitors"].includes(activeTool)}>
+        <div className="admin-panel" hidden={activeTool !== "shows" || showProvider === "native"}><h2>{showProvider === "bandsintown" ? "Dates and tickets come from Bandsintown" : "Checking the Shows page source"}</h2><p>{showProvider === "bandsintown" ? "Use your band’s Bandsintown artist account to add or change dates. Use Pages to change the surrounding Shows page layout." : "The show source could not be confirmed yet. Reload the admin page to try again; no dates have been changed."}</p><a href="https://graverobberpunk.com/shows.html" target="_blank" rel="noreferrer">View live Shows page ↗</a></div>
+        <div className="admin-panel admin-shows-panel" hidden={activeTool !== "shows" || showProvider !== "native"}>
           <div className="admin-panel-header">
             <h2>Add / Edit / Remove Shows</h2>
             <button type="button" onClick={loadShows}>Reload Shows</button>
           </div>
 
           <form className="admin-form-grid" onSubmit={saveShow}>
-            <input
+            <label>Show date<input
               type="date"
               value={showForm.show_date}
               onChange={event => updateShowForm("show_date", event.target.value)}
               required
-            />
-            <input
+            /></label>
+            <label>Venue<input
               type="text"
               placeholder="Venue"
               value={showForm.venue}
               onChange={event => updateShowForm("venue", event.target.value)}
               required
-            />
-            <input
+            /></label>
+            <label>City<input
               type="text"
               placeholder="City"
               value={showForm.city}
               onChange={event => updateShowForm("city", event.target.value)}
-            />
-            <input
+            /></label>
+            <label>State<input
               type="text"
               placeholder="State"
               value={showForm.state}
               onChange={event => updateShowForm("state", event.target.value)}
-            />
-<input
+            /></label>
+<label>End date (optional)<input
   type="date"
   value={showForm.end_date}
   onChange={event => updateShowForm("end_date", event.target.value)}
-/>
+/></label>
 
-<input
+<label>Start time<input
   type="time"
   value={showForm.start_time}
   onChange={event => updateShowForm("start_time", event.target.value)}
-/>
+/></label>
 
-<input
+<label>End time (optional)<input
   type="time"
   value={showForm.end_time}
   onChange={event => updateShowForm("end_time", event.target.value)}
-/>
+/></label>
 
 <div className="admin-upload-row">
   <label>Show Social Links</label>
 
   {(showForm.social_urls || []).map((item, index) => (
     <div className="admin-social-url-row" key={index}>
-      <input
+      <label>Link label<input
         type="text"
         placeholder="Label"
         value={item.label || ""}
         onChange={event => updateShowSocialUrl(index, "label", event.target.value)}
-      />
+      /></label>
 
-      <input
+      <label>Event or ticket URL<input
         type="url"
         placeholder="URL"
         value={item.url || ""}
         onChange={event => updateShowSocialUrl(index, "url", event.target.value)}
-      />
+      /></label>
 
       <button
         type="button"
@@ -1250,11 +1073,11 @@ setShowForm(emptyShowForm);
                 </button>
               )}
             </div>
-            <textarea
+            <label>Show notes<textarea
               placeholder="Notes"
               value={showForm.notes}
               onChange={event => updateShowForm("notes", event.target.value)}
-            />
+            /></label>
             <div className="admin-form-actions">
               <button type="submit">{editingShowId ? "Update Show" : "Add Show"}</button>
               {editingShowId && <button type="button" className="secondary" onClick={cancelShowEdit}>Cancel Edit</button>}
@@ -1280,23 +1103,26 @@ setShowForm(emptyShowForm);
           </div>
         </div>
 
-        <div className="admin-panel admin-gallery-panel" ref={galleryPanelRef}>
+        <div className="admin-panel admin-gallery-panel" ref={galleryPanelRef} hidden={activeTool !== "gallery"} aria-busy={isGallerySaving || isGalleryLoading || isGalleryUploading} data-progress={isGalleryUploading ? "Uploading media…" : isGalleryLoading ? "Loading gallery…" : "Saving gallery…"}>
           <div className="admin-panel-header">
-            <h2>Gallery Uploads</h2>
-            <button type="button" onClick={loadGalleryImages}>Reload Gallery</button>
+            <h2>Gallery media</h2>
+            <button type="button" onClick={loadGalleryImages} disabled={isGallerySaving || isGalleryLoading || isGalleryUploading}>Reload published gallery</button>
           </div>
 
           <div className="admin-upload-row">
-            <label>Upload Gallery Media</label>
+            <label>Upload images or videos to the gallery draft</label>
+            <small>Files upload immediately. They appear on the public Gallery page only after you save gallery changes.</small>
             <input
               type="file"
               accept="image/*,video/*"
               multiple
+              disabled={!galleryLoaded || isGallerySaving || isGalleryLoading || isGalleryUploading}
               onChange={event => uploadGalleryImages(event.target.files)}
             />
           </div>
 
-          {galleryStatus && <p className="admin-inline-status">{galleryStatus}</p>}
+          <div className="admin-gallery-savebar"><span>{galleryDirty ? "Unsaved gallery changes" : "No unsaved gallery changes"} · Destination: Gallery page</span><button type="button" className="admin-primary" disabled={!galleryLoaded || !galleryDirty || isGallerySaving || isGalleryLoading || isGalleryUploading || isPublishing} onClick={publishGallery}>{isGallerySaving ? "Saving…" : "Save gallery changes"}</button></div>
+          {galleryStatus && <p className="admin-inline-status" role="status">{galleryStatus}</p>}
 
           <div className="admin-gallery-stage-viewport" ref={galleryStageViewportRef}>
             <div
@@ -1361,7 +1187,8 @@ setShowForm(emptyShowForm);
 
           <div className="admin-list admin-gallery-editor-list">
             {galleryImages.length ? galleryImages.map((image, index) => (
-              <article className="admin-list-item admin-gallery-editor-item" key={`${image.imageUrl}-${index}`}>
+              <details className="admin-list-item admin-gallery-editor-item" key={`${image.imageUrl}-${index}`}>
+                <summary>{normalizeGalleryImage(image, index).mediaType === "video" ? <video src={image.imageUrl} muted preload="metadata" /> : <img src={image.imageUrl} alt="" loading="lazy" />}<span>{index + 1}. {image.caption || image.imageAlt || "Gallery media"}</span></summary>
                 {image.imageUrl && (
                   normalizeGalleryImage(image, index).mediaType === "video" ? (
                     <video src={image.imageUrl} className="admin-list-image" controls preload="metadata" />
@@ -1378,22 +1205,22 @@ setShowForm(emptyShowForm);
                   <option value="video">Video</option>
                 </select>
 
-                <input
+                <label className="admin-gallery-field">Description for accessibility<input
                   type="text"
                   placeholder="Alt text"
                   value={image.imageAlt || ""}
                   onChange={event => updateGalleryImage(index, "imageAlt", event.target.value)}
-                />
+                /></label>
 
-                <input
+                <label className="admin-gallery-field">Caption shown with this media<input
                   type="text"
                   placeholder="Caption"
                   value={image.caption || ""}
                   onChange={event => updateGalleryImage(index, "caption", event.target.value)}
-                />
+                /></label>
 
                 <details className="admin-gallery-appearance">
-                  <summary>Appearance</summary>
+                  <summary>Design and placement</summary>
 
                 <div className="admin-gallery-control-grid admin-gallery-appearance-grid">
                   <label>
@@ -1462,14 +1289,14 @@ setShowForm(emptyShowForm);
                   <button type="button" onClick={() => moveGalleryLayer(index, -1)}>Send Back</button>
                   <button type="button" className="danger" onClick={() => removeGalleryImage(index)}>Remove Media</button>
                 </div>
-              </article>
+              </details>
             )) : <p>No gallery images yet.</p>}
           </div>
         </div>
 
-        <div className="admin-panel">
+        <div className="admin-panel" hidden={activeTool !== "graffiti"}>
           <div className="admin-panel-header">
-            <h2>Graffiti Wall Approvals</h2>
+            <h2>Graffiti wall approvals</h2>
             <button type="button" onClick={loadGraffitiPosts}>Reload Submissions</button>
           </div>
 
