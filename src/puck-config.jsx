@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react"; 
 import { puckPageCss } from "./puck-render-html.js";
+import { addPressKitButton, createPressKitContent, withPressKitLink } from "./press-kit.js";
 import privacyPageSource from "../privacy.html?raw";
 import termsPageSource from "../terms.html?raw";
 
@@ -930,6 +931,23 @@ function createPageContent(pageName = "home") {
     leftButtons: [coffeeButton]
   };
 
+  if (pageName === "epk") {
+    return [
+      {
+        type: "HeaderNav",
+        props: {
+          ...homeHeaderProps,
+          ...coffeeBackReplacementProps,
+          id: "graverobber-epk-header",
+          buttons: homeHeaderButtons.map(button =>
+            button.url === "about.html" ? { ...button, text: "Bio" } : button
+          )
+        }
+      },
+      ...createPressKitContent()
+    ];
+  }
+
   const armyPopupProps = {
     id: `graverobber-${pageName}-popup-1`,
     showInEditor: "no",
@@ -1642,8 +1660,8 @@ function createPageContent(pageName = "home") {
 }
 
 export function createDefaultPuckData(pageName = "home") {
-  const pageTitle = pageName.charAt(0).toUpperCase() + pageName.slice(1);
-  return {
+  const pageTitle = pageName === "epk" ? "Electronic Press Kit" : pageName.charAt(0).toUpperCase() + pageName.slice(1);
+  return withPressKitLink({
 root: {
   props: {
     title: `Grave Robber ${pageTitle}`,
@@ -1651,7 +1669,7 @@ root: {
   }
 },
     content: createPageContent(pageName)
-  };
+  });
 }
 
 function getCurrentPageName() {
@@ -2249,6 +2267,7 @@ defaultItemProps: {
     HeaderNav: {
       label: "02 Add Block: Header / Page Navigation",
       fields: {
+        buttons: { ...buttonArrayField, getItemSummary: button => button?.text || "Button" },
         backgroundColor: colorField("Header Background"),
         lineColor: colorField("Bottom Line Color"),
         lineShadow: { type: "text", label: "Bottom Line Shadow", placeholder: "0 0 24px rgba(77,198,225,.22)" },
@@ -2304,8 +2323,7 @@ logoImageShadow: { type: "text", label: "Logo Image Shadow / Glow", placeholder:
         leftButtons: {
           ...buttonArrayField,
           label: "Far Left Header Buttons"
-        },
-        buttons: buttonArrayField
+        }
       },
       defaultProps: {
         backgroundColor: "rgba(0,0,0,.72)",
@@ -2332,13 +2350,13 @@ logoImageShadow: "none",
         navPlacement: "right",
         headerPosition: "full",
         leftButtons: [],
-        buttons: [
+        buttons: addPressKitButton([
           { text: "Home", url: "index.html", backgroundColor: "#000000", textColor: "#bb00ff", fontFamily: "Oswald, sans-serif", fontSize: "14px", borderWidth: "1px", borderColor: "#00ff04", boxShadow: "0 0 24px #00ff04", textTransform: "uppercase", radius: "999px", padding: "10px 16px" },
           { text: "Shows", url: "shows.html", backgroundColor: "#000000", textColor: "#bb00ff", fontFamily: "Oswald, sans-serif", fontSize: "14px", borderWidth: "1px", borderColor: "#00ff04", boxShadow: "0 0 24px #00ff04", textTransform: "uppercase", radius: "999px", padding: "10px 16px" },
           { text: "About", url: "about.html", backgroundColor: "#000000", textColor: "#bb00ff", fontFamily: "Oswald, sans-serif", fontSize: "14px", borderWidth: "1px", borderColor: "#00ff04", boxShadow: "0 0 24px #00ff04", textTransform: "uppercase", radius: "999px", padding: "10px 16px" },
           { text: "Graffiti Wall", url: "graffiti-wall.html", backgroundColor: "#000000", textColor: "#bb00ff", fontFamily: "Oswald, sans-serif", fontSize: "14px", borderWidth: "1px", borderColor: "#00ff04", boxShadow: "0 0 24px #00ff04", textTransform: "uppercase", radius: "999px", padding: "10px 16px" },
           { text: "Admin", url: "admin.html", backgroundColor: "#000000", textColor: "#bb00ff", fontFamily: "Oswald, sans-serif", fontSize: "14px", borderWidth: "1px", borderColor: "#00ff04", boxShadow: "0 0 24px #00ff04", textTransform: "uppercase", radius: "999px", padding: "10px 16px" }
-        ]
+        ])
       },
       render: props => (
         <header

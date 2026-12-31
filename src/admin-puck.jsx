@@ -6,6 +6,7 @@ import "./admin-workspace.css";
 import previewCss from "../styles.css?inline";
 import { usePageDraft, createEditorConfig, createEditorOverrides, blockLabel, PublishActions, WorkspaceHeader, WorkspaceHelp } from "./admin-workspace.jsx";
 import { puckConfig, createDefaultPuckData, migratePageBackgroundSettings, puckEditorCss } from "./puck-config.jsx";
+import { withPressKitLink } from "./press-kit.js";
 import { renderPuckHtml, puckPageCss } from "./puck-render-html.js";
 
 
@@ -25,6 +26,7 @@ const PAGE_OPTIONS = [
   { value: "merch", label: "Merch Page" },
   { value: "gallery", label: "Gallery Page" },
   { value: "graffiti-wall", label: "Graffiti Wall Page" },
+  { value: "epk", label: "Electronic Press Kit Page" },
   { value: "contact", label: "Contact Page" },
   { value: "privacy", label: "Privacy Page" },
   { value: "terms", label: "Terms Page" }
@@ -271,7 +273,7 @@ const [showForm, setShowForm] = useState(emptyShowForm);
       let saved = (payload?.page || payload || {}).project_data;
       if (typeof saved === "string") saved = JSON.parse(saved);
       if (request !== pageLoadRef.current) return;
-      const data = saved?.content?.length ? migratePageBackgroundSettings(clone(saved)) : freshDefaultData(pageName);
+      const data = saved?.content?.length ? withPressKitLink(migratePageBackgroundSettings(clone(saved))) : freshDefaultData(pageName);
       if (!Array.isArray(data.content) || data.content.some(block => !puckConfig.components[block?.type])) throw new Error("A saved section is not supported by this editor version. No content was removed");
       acceptPageData(data);
       setCurrentPage(pageName);
