@@ -1,0 +1,1 @@
+function o(e){var t,s;const r=(s=(t=e==null?void 0:e.root)==null?void 0:t.props)==null?void 0:s.pressKitHtml;return typeof r=="string"?r:void 0}function n(e){return e.replace(/<iframe\b(?=[^>]*\ssrc\s*=\s*["']https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/)[^>]*>[\s\S]*?<\/iframe\s*>/gi,r=>`<template>${r}</template>`)}export{o as g,n as r};

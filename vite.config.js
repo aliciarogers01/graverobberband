@@ -1,10 +1,29 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { readFileSync } from "fs";
+import { renderPressKitDocument } from "./src/press-kit-document.js";
+
+function pressKitPage() {
+  return {
+    name: "press-kit-page",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html, context) {
+        if (path.resolve(context.filename) !== path.resolve(__dirname, "epk.html")) return html;
+        const original = readFileSync(path.resolve(__dirname, "src/epk-source.txt"), "utf8");
+        return {
+          html: renderPressKitDocument(original),
+          tags: [{ tag: "script", attrs: { type: "module", src: "/src/epk-page.js" }, injectTo: "body" }]
+        };
+      }
+    }
+  };
+}
 
 export default defineConfig({
   base: "/",
-  plugins: [react()],
+  plugins: [pressKitPage(), react()],
   build: {
     outDir: "docs",
     emptyOutDir: true,

@@ -8,6 +8,8 @@ import { usePageDraft, createEditorConfig, createEditorOverrides, blockLabel, Pu
 import { puckConfig, createDefaultPuckData, migratePageBackgroundSettings, puckEditorCss } from "./puck-config.jsx";
 import { withPressKitLink } from "./press-kit.js";
 import { renderPuckHtml, puckPageCss } from "./puck-render-html.js";
+import { getPressKitSource, renderPressKitDocument } from "./press-kit-document.js";
+import defaultPressKitUrl from "./epk-source.txt?url";
 
 
 const WORKSPACE_SITE = {"name":"Grave Robber","domain":"graverobberpunk.com"};
@@ -75,6 +77,13 @@ function clone(value) {
 
 function freshDefaultData(pageName) {
   return migratePageBackgroundSettings(createDefaultPuckData(pageName));
+}
+
+async function loadDefaultPressKit() {
+  const response = await fetch(defaultPressKitUrl);
+  if (!response.ok) throw new Error(`Could not load the original press kit (${response.status}).`);
+  const pressKitHtml = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+  return { root: { props: { title: "Electronic Press Kit", pressKitHtml } }, content: [] };
 }
 
 function clampNumber(value, min, max) {
@@ -273,14 +282,23 @@ const [showForm, setShowForm] = useState(emptyShowForm);
       let saved = (payload?.page || payload || {}).project_data;
       if (typeof saved === "string") saved = JSON.parse(saved);
       if (request !== pageLoadRef.current) return;
-      const data = saved?.content?.length ? withPressKitLink(migratePageBackgroundSettings(clone(saved))) : freshDefaultData(pageName);
+      const hasSavedPage = pageName === "epk"
+        ? getPressKitSource(saved) !== undefined
+        : Boolean(saved?.content?.length);
+      let data;
+      if (hasSavedPage) {
+        data = pageName === "epk" ? clone(saved) : withPressKitLink(migratePageBackgroundSettings(clone(saved)));
+      } else {
+        data = pageName === "epk" ? await loadDefaultPressKit() : freshDefaultData(pageName);
+      }
+      if (request !== pageLoadRef.current) return;
       if (!Array.isArray(data.content) || data.content.some(block => !puckConfig.components[block?.type])) throw new Error("A saved section is not supported by this editor version. No content was removed");
       acceptPageData(data);
       setCurrentPage(pageName);
       setPageReady(true);
       setEditorKey(key => key + 1);
       setSelectedBlockId("");
-      setStatus(saved?.content?.length ? `Published ${pageName} page loaded. Your edits stay in draft until you publish.` : `No published layout found for ${pageName}. A default draft is ready; the website has not changed.`);
+      setStatus(hasSavedPage ? `Published ${pageName} page loaded. Your edits stay in draft until you publish.` : pageName === "epk" ? "Original press kit HTML loaded." : `No published layout found for ${pageName}. A default draft is ready; the website has not changed.`);
     } catch (error) {
       if (request === pageLoadRef.current) setStatus(`Could not load ${pageName}: ${error.message}. Your existing draft was kept. Try Reload published page.`);
     } finally {
@@ -292,12 +310,17 @@ const [showForm, setShowForm] = useState(emptyShowForm);
     if (!pageReady || isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading) return;
     const pageName = currentPage;
     const submitted = clone(data);
+    const pressKitSource = pageName === "epk" ? getPressKitSource(submitted) : undefined;
     setIsPublishing(true);
     setStatus(`Publishing ${pageName} page…`);
     try {
       const response = await fetch(`${API_BASE}/visual-pages/${SITE_SLUG}/${pageName}`, {
         method: "PUT", headers: authHeaders(token),
-        body: JSON.stringify({ project_data: submitted, html: renderPuckHtml(submitted), css: puckPageCss() })
+        body: JSON.stringify({
+          project_data: submitted,
+          html: pressKitSource === undefined ? renderPuckHtml(submitted) : renderPressKitDocument(pressKitSource),
+          css: pressKitSource === undefined ? puckPageCss() : ""
+        })
       });
       if (!response.ok) throw new Error(response.status === 401 ? "Your login expired. Log in again to publish." : `Server returned ${response.status}. Your draft is still here.`);
       markPublished(submitted);
@@ -314,16 +337,24 @@ const [showForm, setShowForm] = useState(emptyShowForm);
     } finally { setIsPublishing(false); }
   }
 
-  function resetPage() {
+  async function resetPage() {
     if (!pageReady || isPublishing || isLoadingPage) return;
     if (["privacy", "terms"].includes(currentPage)) {
       setStatus("This page has no bundled default layout. Use Reload published page to restore its saved version.");
       return;
     }
     if (!confirm(`Replace the ${currentPage} draft with its default layout? The live website stays as it is until you publish.`)) return;
-    setPageData(freshDefaultData(currentPage));
-    setEditorKey(key => key + 1);
-    setStatus(`Default ${currentPage} layout is in draft. Publish to use it, or reload the published page to discard it.`);
+    if (currentPage === "epk") setIsLoadingPage(true);
+    try {
+      const data = currentPage === "epk" ? await loadDefaultPressKit() : freshDefaultData(currentPage);
+      setPageData(data);
+      setEditorKey(key => key + 1);
+      setStatus(`Default ${currentPage} layout is in draft. Publish to use it, or reload the published page to discard it.`);
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      if (currentPage === "epk") setIsLoadingPage(false);
+    }
   }
 
   function changePage(event) {
@@ -893,13 +924,15 @@ setShowForm(emptyShowForm);
     );
   }
 
+  const pageEditorUnavailable = !pageReady || isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading;
+
   return (
     <main className="admin-puck-page" data-site={SITE_SLUG}>
       <WorkspaceHeader site={WORKSPACE_SITE} tools={WORKSPACE_TOOLS} activeTool={activeTool} setActiveTool={setActiveTool}
         pageOptions={PAGE_OPTIONS} currentPage={currentPage} onChangePage={changePage}
         onReload={() => { if (canDiscard()) loadPage(currentPage); }} onReset={resetPage} onLogout={logout}
         isDirty={isDirty} busy={isLoadingPage || isPublishing || isGallerySaving || isGalleryUploading} status={status} />
-      <WorkspaceHelp tool={activeTool} site={WORKSPACE_SITE} currentPage={currentPage} />
+      {(currentPage !== "epk" || activeTool !== "pages") && <WorkspaceHelp tool={activeTool} site={WORKSPACE_SITE} currentPage={currentPage} />}
       <section className="admin-panel admin-visitor-panel" hidden={activeTool !== "visitors"}>
         <div>
           <p className="admin-visitor-label">Today's Home Visitors</p>
@@ -910,7 +943,28 @@ setShowForm(emptyShowForm);
         <button type="button" onClick={loadVisitorStats}>Reload Count</button>
       </section>
 
-      <div className="puck-wrapper" hidden={activeTool !== "pages"} aria-busy={isLoadingPage || isPublishing}>
+      {currentPage === "epk" ? (
+        <form className="admin-panel" hidden={activeTool !== "pages"} aria-busy={isLoadingPage || isPublishing}
+          onSubmit={event => { event.preventDefault(); savePage(pageData); }}>
+          <div className="admin-panel-header">
+            <h2>Electronic Press Kit</h2>
+            <button type="submit" className="admin-primary" disabled={pageEditorUnavailable}>
+              {isPublishing ? "Publishing…" : "Publish Electronic Press Kit"}
+            </button>
+          </div>
+          <label htmlFor="epk-html">EPK HTML</label>
+          <textarea id="epk-html" rows={28} wrap="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+            style={{ fontFamily: "monospace", tabSize: 2 }} disabled={pageEditorUnavailable}
+            value={getPressKitSource(pageData) ?? ""}
+            onChange={event => {
+              const html = event.target.value;
+              setPageData(data => ({
+                ...data,
+                root: { ...data.root, props: { ...data.root.props, pressKitHtml: html } }
+              }));
+            }} />
+        </form>
+      ) : <div className="puck-wrapper" hidden={activeTool !== "pages"} aria-busy={isLoadingPage || isPublishing}>
         {(isLoadingPage || isPublishing || isGallerySaving || !pageReady) && <div className="admin-editor-loading">{isPublishing ? "Publishing this page…" : isGallerySaving ? "Saving gallery…" : isLoadingPage ? "Loading page…" : "Use Reload published page to load the editor."}</div>}
         <AdminEditorErrorBoundary key={`boundary-${currentPage}-${editorKey}`}>
 <Puck
@@ -923,7 +977,7 @@ setShowForm(emptyShowForm);
   onPublish={savePage}
 />
         </AdminEditorErrorBoundary>
-      </div>
+      </div>}
 
       <section className="admin-panel saved-blocks-panel" hidden={activeTool !== "templates"}>
         <div className="admin-panel-header">

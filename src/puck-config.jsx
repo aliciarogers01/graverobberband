@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react"; 
 import { puckPageCss } from "./puck-render-html.js";
-import { addPressKitButton, createPressKitContent, withPressKitLink } from "./press-kit.js";
+import { addPressKitButton, withPressKitLink } from "./press-kit.js";
 import privacyPageSource from "../privacy.html?raw";
 import termsPageSource from "../terms.html?raw";
 
@@ -931,23 +931,6 @@ function createPageContent(pageName = "home") {
     leftButtons: [coffeeButton]
   };
 
-  if (pageName === "epk") {
-    return [
-      {
-        type: "HeaderNav",
-        props: {
-          ...homeHeaderProps,
-          ...coffeeBackReplacementProps,
-          id: "graverobber-epk-header",
-          buttons: homeHeaderButtons.map(button =>
-            button.url === "about.html" ? { ...button, text: "Bio" } : button
-          )
-        }
-      },
-      ...createPressKitContent()
-    ];
-  }
-
   const armyPopupProps = {
     id: `graverobber-${pageName}-popup-1`,
     showInEditor: "no",
@@ -1660,7 +1643,7 @@ function createPageContent(pageName = "home") {
 }
 
 export function createDefaultPuckData(pageName = "home") {
-  const pageTitle = pageName === "epk" ? "Electronic Press Kit" : pageName.charAt(0).toUpperCase() + pageName.slice(1);
+  const pageTitle = pageName.charAt(0).toUpperCase() + pageName.slice(1);
   return withPressKitLink({
 root: {
   props: {
